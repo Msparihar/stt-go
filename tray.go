@@ -124,8 +124,10 @@ func setupTray(svc *sttService, backend string, log *slog.Logger) {
 			"whisper_realtime": "Whisper (realtime)",
 			"whisper_live":     "Whisper (live)",
 			"groq":             "Groq Whisper",
+			"grok":             "xAI Grok",
 			"whisper_local":    "Whisper Local (GPU)",
 			"granite_local":    "Granite 4.1 Local",
+			"parakeet_local":   "Parakeet Local",
 		}[backend]
 		if backendLabel == "" {
 			backendLabel = backend
@@ -138,7 +140,7 @@ func setupTray(svc *sttService, backend string, log *slog.Logger) {
 		trayShort := map[string]string{
 			"deepgram": "DG", "elevenlabs": "EL", "elevenlabs_batch": "EL·B",
 			"api": "W", "whisper_stream": "W·S", "whisper_realtime": "W·RT",
-			"whisper_live": "W·Live", "groq": "Groq", "whisper_local": "Local", "granite_local": "Granite",
+			"whisper_live": "W·Live", "groq": "Groq", "grok": "Grok", "whisper_local": "Local", "granite_local": "Granite", "parakeet_local": "Parakeet",
 		}
 		updateTrayTitle = func(b string) {
 			t := trayShort[b]
@@ -291,8 +293,10 @@ func setupTray(svc *sttService, backend string, log *slog.Logger) {
 		mWhisperLive := mBackendMenu.AddSubMenuItem("Whisper (live — streams while you talk)", "")
 		mWhisperRealtime := mBackendMenu.AddSubMenuItem("Whisper (realtime)", "")
 		mGroq := mBackendMenu.AddSubMenuItem("Groq Whisper", "")
+		mGrok := mBackendMenu.AddSubMenuItem("xAI Grok", "")
 		mWhisperLocal := mBackendMenu.AddSubMenuItem("Whisper Local (GPU)", "")
 		mGraniteLocal := mBackendMenu.AddSubMenuItem("Granite 4.1 Local", "")
+		mParakeetLocal := mBackendMenu.AddSubMenuItem("Parakeet Local", "")
 		switch backend {
 		case "deepgram":
 			mDeepgram.Check()
@@ -308,10 +312,14 @@ func setupTray(svc *sttService, backend string, log *slog.Logger) {
 			mWhisperRealtime.Check()
 		case "groq":
 			mGroq.Check()
+		case "grok":
+			mGrok.Check()
 		case "whisper_local":
 			mWhisperLocal.Check()
 		case "granite_local":
 			mGraniteLocal.Check()
+		case "parakeet_local":
+			mParakeetLocal.Check()
 		default:
 			mWhisper.Check()
 		}
@@ -324,8 +332,10 @@ func setupTray(svc *sttService, backend string, log *slog.Logger) {
 			mWhisperLive.Uncheck()
 			mWhisperRealtime.Uncheck()
 			mGroq.Uncheck()
+			mGrok.Uncheck()
 			mWhisperLocal.Uncheck()
 			mGraniteLocal.Uncheck()
+			mParakeetLocal.Uncheck()
 		}
 		mDeepgram.Click(func() {
 			uncheckAllBackends()
@@ -375,6 +385,12 @@ func setupTray(svc *sttService, backend string, log *slog.Logger) {
 			svc.switchBackend("groq")
 			mInfo.SetTitle("STT-Go (Groq Whisper)")
 		})
+		mGrok.Click(func() {
+			uncheckAllBackends()
+			mGrok.Check()
+			svc.switchBackend("grok")
+			mInfo.SetTitle("STT-Go (xAI Grok)")
+		})
 		mWhisperLocal.Click(func() {
 			uncheckAllBackends()
 			mWhisperLocal.Check()
@@ -386,6 +402,12 @@ func setupTray(svc *sttService, backend string, log *slog.Logger) {
 			mGraniteLocal.Check()
 			svc.switchBackend("granite_local")
 			mInfo.SetTitle("STT-Go (Granite 4.1 Local)")
+		})
+		mParakeetLocal.Click(func() {
+			uncheckAllBackends()
+			mParakeetLocal.Check()
+			svc.switchBackend("parakeet_local")
+			mInfo.SetTitle("STT-Go (Parakeet Local)")
 		})
 
 		systray.AddSeparator()

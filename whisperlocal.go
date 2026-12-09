@@ -26,13 +26,16 @@ func localWhisperBase() string {
 
 // isLocalBackend reports whether a backend runs on the local sidecar.
 func isLocalBackend(backend string) bool {
-	return backend == "whisper_local" || backend == "granite_local"
+	return backend == "whisper_local" || backend == "granite_local" || backend == "parakeet_local"
 }
 
 // localModelFor maps a local backend to the sidecar's model name ("" = Whisper).
 func localModelFor(backend string) string {
-	if backend == "granite_local" {
+	switch backend {
+	case "granite_local":
 		return "granite"
+	case "parakeet_local":
+		return "parakeet"
 	}
 	return ""
 }
@@ -40,7 +43,7 @@ func localModelFor(backend string) string {
 // loadLocalWhisper asks the sidecar to load the model into VRAM. Fire-and-forget
 // from switchBackend so the tray click returns instantly; the model warms in the
 // background and is ready by the time the user finishes their first utterance.
-// model is "" for Whisper or "granite" for Granite Speech 4.1.
+// model is "" for Whisper, "granite" for Granite Speech 4.1, or "parakeet" for Parakeet.
 func loadLocalWhisper(model string, log *slog.Logger) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)

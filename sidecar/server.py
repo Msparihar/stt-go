@@ -14,7 +14,11 @@ On macOS the sidecar can also serve IBM Granite Speech 4.1 (mlx-audio) instead o
 Whisper: send ?model=granite to /load or the X-Model: granite header to
 /transcribe. Only one model is kept loaded at a time.
 
-POST /load            load the model (idempotent); ?model=granite for Granite
+Parakeet (?model=parakeet or X-Model: parakeet) runs through the installed Hex app:
+the sidecar starts `hex service` and forwards the audio to it. Hex keeps the model
+file; nothing extra is downloaded while it is already installed.
+
+POST /load            load the model (idempotent); ?model=granite or ?model=parakeet
 POST /unload          free whichever model is loaded (idempotent)
 POST /transcribe      WAV body, headers X-Language / X-Prompt / X-Model / X-Keywords; auto-loads if idle
 GET  /health          { loaded: bool, model, compute }
@@ -30,8 +34,10 @@ import os
 import sys
 import gc
 import json
+import subprocess
 import time
 import threading
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # Model cache: standard HF cache on macOS (shared with other tools);
@@ -78,9 +84,15 @@ MLX_MODEL = os.environ.get("WHISPER_MLX_MODEL", f"mlx-community/whisper-{MODEL_S
 GRANITE_MODEL = os.environ.get("GRANITE_MODEL", os.path.expanduser("~/models/granite-speech-4.1-2b-mlx-6bit"))
 GRANITE_PROMPT = "transcribe the speech with proper punctuation and capitalization."
 
+HEX_BIN = os.environ.get("HEX_BIN", "/Applications/Hex.app/Contents/MacOS/hex")
+HEX_DISCOVERY = os.path.expanduser("~/Library/Application Support/hex/local-api.json")
+HEX_MODEL = os.environ.get("HEX_MODEL", "parakeet_unified_en")
+
 # Guarded by _lock; None means "not loaded".
 _model = None
 _granite = None
+_hex_proc = None  # the `hex service` we started; None if not ours
+_hex_api = None   # {"port", "token"} of the running Hex service
 _lock = threading.Lock()
 
 
@@ -97,8 +109,78 @@ def _wav_to_float32(wav_bytes):
         return audio
 
 
+def _hex_reachable(api):
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{api['port']}/health",
+                                     headers={"Authorization": f"Bearer {api['token']}"})
+        with urllib.request.urlopen(req, timeout=2) as r:
+            return r.status == 200
+    except (OSError, KeyError):
+        return False
+
+
+def _read_hex_api():
+    try:
+        with open(HEX_DISCOVERY) as f:
+            api = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return api if _hex_reachable(api) else None
+
+
+def ensure_parakeet():
+    """Bring up Hex's local service, freeing Whisper and Granite first."""
+    global _hex_proc, _hex_api
+    if _model is not None or _granite is not None:
+        unload()
+    with _lock:
+        if _hex_api is not None and _hex_reachable(_hex_api):
+            return _hex_api
+        t0 = time.time()
+        # Reuse a Hex that is already running, such as the app itself.
+        api = _read_hex_api()
+        if api is None:
+            print(f"[server] starting {HEX_BIN} service for Parakeet...", flush=True)
+            _hex_proc = subprocess.Popen([HEX_BIN, "service"], stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            deadline = time.time() + 15
+            while api is None and time.time() < deadline:
+                if _hex_proc.poll() is not None:
+                    raise RuntimeError(f"hex service exited with code {_hex_proc.returncode}")
+                time.sleep(0.1)
+                api = _read_hex_api()
+            if api is None:
+                raise RuntimeError("hex service did not become ready")
+        # Prepare loads the model into memory, and downloads it only if it is missing.
+        req = urllib.request.Request(f"http://127.0.0.1:{api['port']}/models/{HEX_MODEL}/prepare",
+                                     data=b"", method="POST",
+                                     headers={"Authorization": f"Bearer {api['token']}"})
+        with urllib.request.urlopen(req, timeout=600) as r:
+            r.read()
+        _hex_api = api
+        print(f"[server] Parakeet ready in {time.time() - t0:.1f}s", flush=True)
+        return api
+
+
+def transcribe_parakeet(wav):
+    """Run Parakeet on WAV bytes through Hex; returns (text, audio_duration_sec)."""
+    import wave
+
+    api = ensure_parakeet()
+    with wave.open(io.BytesIO(wav)) as w:
+        duration = w.getnframes() / float(w.getframerate())
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{api['port']}/transcriptions?model={HEX_MODEL}&language=en",
+        data=wav, method="POST",
+        headers={"Authorization": f"Bearer {api['token']}", "Content-Type": "audio/wav"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.loads(r.read()).get("transcript", "").strip(), duration
+
+
 def ensure_loaded():
     global _model
+    if _hex_api is not None:
+        unload()
     with _lock:
         if _model is None:
             t0 = time.time()
@@ -106,6 +188,10 @@ def ensure_loaded():
                 print(f"[server] loading {MLX_MODEL} via MLX (Metal)...", flush=True)
                 import mlx_whisper  # noqa: F401 — model weights fetched on first transcribe
                 import numpy as np
+                import mlx.core as mx
+                # Keep the weights in RAM between dictations. Without this macOS can
+                # page them out while idle, and the next dictation pays to bring them back.
+                mx.set_wired_limit(mx.metal.device_info()["max_recommended_working_set_size"])
                 # Warm up: transcribing silence forces the weight download + compile.
                 mlx_whisper.transcribe(np.zeros(16000, dtype=np.float32), path_or_hf_repo=MLX_MODEL)
                 _model = "mlx"
@@ -123,7 +209,7 @@ def ensure_loaded():
 def ensure_granite():
     """Load Granite, freeing Whisper first so only one model holds GPU memory."""
     global _granite
-    if _model is not None:
+    if _model is not None or _hex_api is not None:
         unload()
     with _lock:
         if _granite is None:
@@ -168,20 +254,35 @@ def transcribe_wav(wav, lang, prompt):
     if ENGINE == "mlx":
         import mlx_whisper
         audio = _wav_to_float32(wav)
+        # Disabling condition_on_previous_text prevents Whisper from spiraling
+        # into repetition loops when residual background audio is present.
         result = mlx_whisper.transcribe(
             audio, path_or_hf_repo=MLX_MODEL, language=lang, initial_prompt=prompt,
+            condition_on_previous_text=False,
         )
         return result["text"].strip(), len(audio) / 16000.0
     model = ensure_loaded()
     segments, info = model.transcribe(
         io.BytesIO(wav), beam_size=5, language=lang, initial_prompt=prompt,
+        vad_filter=True, condition_on_previous_text=False,
     )
     return "".join(s.text for s in segments).strip(), info.duration
 
 
 def unload():
-    global _model, _granite
+    global _model, _granite, _hex_proc, _hex_api
     with _lock:
+        _hex_api = None
+        if _hex_proc is not None:
+            # Only stop the Hex we started, never the user's own Hex app.
+            _hex_proc.terminate()
+            try:
+                _hex_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                _hex_proc.kill()
+                _hex_proc.wait()
+            _hex_proc = None
+            print("[server] Parakeet stopped, memory freed", flush=True)
         if _granite is not None:
             _granite = None
             gc.collect()
@@ -213,8 +314,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
-            model = "granite" if _granite is not None else MODEL_SIZE
-            self._json(200, {"loaded": _model is not None or _granite is not None, "model": model, "compute": COMPUTE})
+            model = "granite" if _granite is not None else "parakeet" if _hex_api is not None else MODEL_SIZE
+            loaded = _model is not None or _granite is not None or _hex_api is not None
+            self._json(200, {"loaded": loaded, "model": model, "compute": COMPUTE})
         else:
             self._json(404, {"error": "not found"})
 
@@ -222,6 +324,14 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/load?model=granite":
             ensure_granite()
             self._json(200, {"loaded": True, "model": "granite"})
+            return
+        if self.path == "/load?model=parakeet":
+            try:
+                ensure_parakeet()
+            except Exception as exc:  # noqa: BLE001 — Hex may be missing; tell the client
+                self._json(500, {"error": str(exc)})
+                return
+            self._json(200, {"loaded": True, "model": "parakeet"})
             return
         if self.path == "/load":
             if _granite is not None:
@@ -244,10 +354,14 @@ class Handler(BaseHTTPRequestHandler):
         wav = self.rfile.read(length)
         lang = self.headers.get("X-Language", "en") or None
         prompt = self.headers.get("X-Prompt", "") or None
-        use_granite = self.headers.get("X-Model", "") == "granite"
+        requested = self.headers.get("X-Model", "")
+        use_granite = requested == "granite"
+        use_parakeet = requested == "parakeet"
         try:
             if use_granite:
                 ensure_granite()  # lazy-load if STT-Go didn't pre-warm
+            elif use_parakeet:
+                ensure_parakeet()
             else:
                 if _granite is not None:
                     unload()
@@ -255,6 +369,8 @@ class Handler(BaseHTTPRequestHandler):
             t0 = time.time()
             if use_granite:
                 text, duration = transcribe_granite(wav, self.headers.get("X-Keywords", ""))
+            elif use_parakeet:
+                text, duration = transcribe_parakeet(wav)
             else:
                 text, duration = transcribe_wav(wav, lang, prompt)
             infer = time.time() - t0

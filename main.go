@@ -48,14 +48,16 @@ var appConfig *Config
 
 // ── Shared tech vocabulary (used by Whisper prompt + Deepgram keyterms) ───────
 
-// techTerms is populated from appConfig.Keyterms after config loads.
+// techTerms is populated from appConfig's unified dictionary after config loads.
 var techTerms []string
 
 // whisperPrompt is the full vocabulary hint for Whisper (broader than Deepgram keyterms).
 var whisperPrompt string
 
 func initVocabulary() {
-	techTerms = appConfig.Keyterms
+	dict := appConfig.unifiedDictionary()
+	techTerms = appConfig.dictionaryTerms()
+	wordFixer = newCustomWordFixer(dict)
 	whisperPrompt = strings.Join([]string{
 		strings.Join(techTerms, ", "),
 		"SSH, API, REST, JSON, YAML, TOML, npm, yarn, pip, .env, package.json",
@@ -87,6 +89,10 @@ func readEnvKey(name string) string {
 			if appConfig.APIKeys.Groq != "" {
 				return appConfig.APIKeys.Groq
 			}
+		case "XAI_API_KEY":
+			if appConfig.APIKeys.XAI != "" {
+				return appConfig.APIKeys.XAI
+			}
 		}
 	}
 
@@ -115,7 +121,7 @@ func readEnvKey(name string) string {
 
 func main() {
 	setup := flag.Bool("setup", false, "Run interactive setup wizard")
-	backendFlag := flag.String("backend", "", "Transcription backend: api, deepgram, elevenlabs, elevenlabs_batch, whisper_stream, whisper_realtime, whisper_local, granite_local (overrides config)")
+	backendFlag := flag.String("backend", "", "Transcription backend: api, deepgram, elevenlabs, elevenlabs_batch, whisper_stream, whisper_realtime, whisper_local, granite_local, parakeet_local (overrides config)")
 	lang := flag.String("language", "", "Language code (overrides config)")
 	noTray := flag.Bool("no-tray", false, "Disable system tray icon")
 	flag.Parse()
@@ -146,6 +152,7 @@ func main() {
 
 	// Load config (must happen before readEnvKey or vocabulary init)
 	appConfig = loadConfig(log)
+	wordFixLog = log
 	initVocabulary()
 	platformStartupChecks(log)
 
@@ -164,9 +171,6 @@ func main() {
 	if *lang != "" {
 		language = *lang
 	}
-
-	// Load replacements from config into postProcessReplacements
-	postProcessReplacements = loadReplacements(appConfig.Replacements)
 
 	svc := newSTTService(backend, language, log)
 	svc.overlay = newWaveOverlay(log)

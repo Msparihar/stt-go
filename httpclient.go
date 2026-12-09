@@ -55,5 +55,6 @@ var (
 	whisperStreamHTTPClient  = newSTTHTTPClient()
 	elevenLabsRESTHTTPClient = newSTTHTTPClient()
 	groqHTTPClient           = newSTTHTTPClient()
+	grokHTTPClient           = newSTTHTTPClient()
 	whisperLocalHTTPClient   = newSTTHTTPClient()
 )

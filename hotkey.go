@@ -285,7 +285,15 @@ func (s *sttService) onRelease() {
 						return transcribeGroq(ctx, s.apiKey, pcm, s.log)
 					})
 				text, transcribeErr = res.text, res.err
-			case "whisper_local", "granite_local":
+			case "grok":
+				cfg := defaultRetryConfig()
+				cfg.onRetry = func() { closeIdleConns(grokHTTPClient) }
+				res := withRetry(context.Background(), cfg, "grok", s.log,
+					func(ctx context.Context) (string, error) {
+						return transcribeGrok(ctx, s.apiKey, pcm, s.lang, s.log)
+					})
+				text, transcribeErr = res.text, res.err
+			case "whisper_local", "granite_local", "parakeet_local":
 				cfg := defaultRetryConfig()
 				cfg.onRetry = func() { closeIdleConns(whisperLocalHTTPClient) }
 				model := localModelFor(s.backend)

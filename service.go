@@ -28,28 +28,10 @@ func isHallucinationWall(text string) bool {
 	return float64(best)/float64(len(words)) >= 0.6
 }
 
-// Case-insensitive replacements applied to every transcription result.
-// Populated from appConfig.Replacements at startup via loadReplacements().
-var postProcessReplacements []struct{ from, to string }
-
+// postProcess applies the unified dictionary (aliases, canonical casing, and
+// safe typo fixes) to every transcription result before typing.
 func postProcess(text string) string {
-	for _, r := range postProcessReplacements {
-		// Case-insensitive replace
-		lower := strings.ToLower(text)
-		fromLower := strings.ToLower(r.from)
-		idx := 0
-		for {
-			pos := strings.Index(lower[idx:], fromLower)
-			if pos == -1 {
-				break
-			}
-			pos += idx
-			text = text[:pos] + r.to + text[pos+len(r.from):]
-			lower = strings.ToLower(text)
-			idx = pos + len(r.to)
-		}
-	}
-	return text
+	return applyWordFix(text)
 }
 
 type sttService struct {
@@ -133,12 +115,21 @@ func newSTTService(backend, lang string, log *slog.Logger) *sttService {
 			log.Error("[SVC] GROQ_API_KEY not found")
 		}
 		log.Info("[SVC] Groq Whisper client ready")
+	case "grok":
+		s.apiKey = readEnvKey("XAI_API_KEY")
+		if s.apiKey == "" {
+			log.Error("[SVC] XAI_API_KEY not found")
+		}
+		log.Info("[SVC] xAI Grok client ready")
 	case "whisper_local":
 		ensureLocalWhisperSidecar("", log) // spawn sidecar if needed, then warm the model
 		log.Info("[SVC] Local Whisper client ready (faster-whisper sidecar)")
 	case "granite_local":
 		ensureLocalWhisperSidecar("granite", log)
 		log.Info("[SVC] Local Granite client ready (sidecar)")
+	case "parakeet_local":
+		ensureLocalWhisperSidecar("parakeet", log)
+		log.Info("[SVC] Local Parakeet client ready (sidecar)")
 	}
 	log.Info("[SVC] STT Service initialized", "backend", backend, "language", lang)
 	return s
@@ -217,12 +208,21 @@ func (s *sttService) switchBackend(backend string) {
 			s.log.Error("[SVC] GROQ_API_KEY not found")
 		}
 		s.log.Info("[SVC] Switched to Groq Whisper")
+	case "grok":
+		s.apiKey = readEnvKey("XAI_API_KEY")
+		if s.apiKey == "" {
+			s.log.Error("[SVC] XAI_API_KEY not found")
+		}
+		s.log.Info("[SVC] Switched to xAI Grok")
 	case "whisper_local":
 		ensureLocalWhisperSidecar("", s.log) // spawn sidecar if needed, then warm the model
 		s.log.Info("[SVC] Switched to Local Whisper (faster-whisper sidecar)")
 	case "granite_local":
 		ensureLocalWhisperSidecar("granite", s.log)
 		s.log.Info("[SVC] Switched to Local Granite (sidecar)")
+	case "parakeet_local":
+		ensureLocalWhisperSidecar("parakeet", s.log)
+		s.log.Info("[SVC] Switched to Local Parakeet (sidecar)")
 	}
 	if updateTrayTitle != nil {
 		updateTrayTitle(backend)
